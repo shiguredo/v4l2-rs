@@ -16,6 +16,11 @@
 - [FIX] `H264Decoder` が B フレームを含むストリームで `user_data` とフレームの対応を誤る問題を修正する
   - @melpon
 
+### misc
+
+- [ADD] `H264Decoder` の B フレーム時の `user_data` 対応と重複した `timestamp_us` の拒否を検証する実機テストを追加する
+  - @melpon
+
 ## 2026.2.0
 
 **リリース日**: 2026-08-25
