@@ -1,7 +1,7 @@
 # 実機必須の統合テストを feature フラグでゲートして Raspberry Pi 以外で cargo test が panic するのを防ぐ
 
 - Created: 2026-08-21
-- Completed:
+- Completed: 2026-11-28
 - Branch: feature/fix-gate-hardware-dependent-tests
 - Polished: 2026-08-23
 
@@ -39,3 +39,9 @@ shiguredo-rust 規約は「`#[ignore]` を使わないこと」と定めてい�
 - `Cargo.toml`（`[features] hw-tests` 追加）
 - `tests/test_converter.rs`（ファイル先頭に `#![cfg(feature = "hw-tests")]` を追加）
 - `.github/workflows/ci.yml`（Raspberry Pi self-hosted runner に `cargo test --workspace --features hw-tests` ステップと、checkout / Rust toolchain セットアップの追加）
+
+## 解決方法
+
+コード変更は行わず、closed にした。`CODEBASE.md` のテスト方針で、V4L2 M2M デバイスが無い環境に対するテストのカバーは行わず、テストが失敗することも 0 件になることも許容して追加対応しないと定めたため。feature フラグ `hw-tests` で実機テストをゲートする本 issue の設計方針は、この方針と反する。
+
+非 Raspberry Pi 環境での `cargo test --workspace` の panic は許容範囲とし、feature フラグ、`prek.toml` の変更、CI への実機テスト追加はいずれも行わない。
