@@ -11,6 +11,11 @@
 
 ## develop
 
+- [CHANGE] `H264Decoder` の `timestamp_us` は保留中のフレーム間で一意であることを要求する
+  - @melpon
+- [FIX] `H264Decoder` が B フレームを含むストリームで `user_data` とフレームの対応を誤る問題を修正する
+  - @melpon
+
 ## 2026.2.0
 
 **リリース日**: 2026-08-25

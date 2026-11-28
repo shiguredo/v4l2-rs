@@ -3,7 +3,7 @@
 //! V4L2 M2M デバイス (`/dev/video10`) を使用して
 //! H.264 データを I420 フレームにデコードする。
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::os::fd::RawFd;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -96,7 +96,7 @@ impl<T> DecodedFrame<T> {
         pending_async_errors: Arc<Mutex<VecDeque<crate::error::Error>>>,
         index: u32,
         bytesused: u32,
-        timestamp: Timestamp,
+        timestamp_us: i64,
         user_data: T,
     ) -> crate::error::Result<Self> {
         let capacity = capture_queue.buffers().plane(index, 0).length as usize;
@@ -116,7 +116,7 @@ impl<T> DecodedFrame<T> {
             }),
             index,
             bytesused,
-            timestamp_us: timestamp.tv_sec * 1_000_000 + timestamp.tv_usec,
+            timestamp_us,
             user_data,
         })
     }
@@ -226,7 +226,11 @@ struct DecoderRuntime<T> {
     capture_queue: Option<Arc<CaptureQueue>>,
     resolution: Option<Resolution>,
     capture_started: bool,
-    pending_values: VecDeque<T>,
+    // CAPTURE のデキュー順は OUTPUT の投入順と異なる場合がある
+    // (Linux カーネルの V4L2 decoder interface 仕様 dev-decoder.rst「Decoding」節)。
+    // そのため OUTPUT に渡した timestamp_us をキーにして user_data を保持する。
+    // キーは保留中のフレームの間で一意でなければならない。
+    pending_values: HashMap<i64, T>,
 }
 
 struct DecoderShared<T> {
@@ -306,7 +310,7 @@ impl<H: DecodeHandler> H264Decoder<H> {
                 capture_queue: None,
                 resolution: None,
                 capture_started: false,
-                pending_values: VecDeque::new(),
+                pending_values: HashMap::new(),
             }),
             device: device.clone(),
             input_memory: config.input_memory,
@@ -337,6 +341,12 @@ impl<H: DecodeHandler> H264Decoder<H> {
     }
 
     /// H.264 データをデコードキューへ投入する。
+    ///
+    /// デコード結果は [`DecodeHandler::on_decoded`] に通知される。
+    /// 通知順は `decode()` の呼び出し順と異なる場合がある。
+    /// `user_data` と `timestamp_us` は、対応するフレームの [`DecodedFrame`] から取得できる。
+    /// `timestamp_us` は、まだデコード結果が通知されていないフレームの間で一意でなければならない。
+    /// 重複した `timestamp_us` を渡した場合は [`crate::v4l2_m2m::Error::InvalidFormat`] を返す。
     pub fn decode(
         &mut self,
         input: DecodeInput<'_, H::UserData>,
@@ -345,6 +355,14 @@ impl<H: DecodeHandler> H264Decoder<H> {
     ) -> crate::error::Result<()> {
         let input_memory = self.shared.input_memory;
         let mut runtime = self.lock_runtime()?;
+
+        // 同じ timestamp_us のフレームが pending に残っていると、CAPTURE の
+        // タイムスタンプからどちらのフレームか識別できないため、投入前に拒否する。
+        if runtime.pending_values.contains_key(&timestamp_us) {
+            return Err(crate::error::Error::InvalidFormat {
+                reason: format!("timestamp_us {timestamp_us} is already used by a pending frame"),
+            });
+        }
 
         let output_index = runtime
             .output_queue
@@ -393,7 +411,7 @@ impl<H: DecodeHandler> H264Decoder<H> {
             return Err(err);
         }
 
-        runtime.pending_values.push_back(user_data);
+        runtime.pending_values.insert(timestamp_us, user_data);
         Ok(())
     }
 
@@ -523,6 +541,8 @@ impl<H: DecodeHandler> H264Decoder<H> {
             },
         }
 
+        let timestamp_us = timestamp.tv_sec * 1_000_000 + timestamp.tv_usec;
+
         let dispatch: CaptureDispatch<H::UserData> = match shared.runtime.lock() {
             Ok(mut runtime) => {
                 let capture_queue = runtime.capture_queue.clone();
@@ -531,23 +551,25 @@ impl<H: DecodeHandler> H264Decoder<H> {
                         err: crate::error::Error::NotStarted,
                         capture_queue: None,
                     },
-                    Some(capture_queue_for_frame) => match runtime.pending_values.pop_front() {
-                        None => CaptureDispatch::Error {
-                            err: crate::error::Error::NoAvailableBuffer,
-                            capture_queue,
-                        },
-                        Some(user_data) => match DecodedFrame::new(
-                            capture_queue_for_frame,
-                            shared.pending_async_errors.clone(),
-                            index,
-                            bytesused,
-                            timestamp,
-                            user_data,
-                        ) {
-                            Ok(frame) => CaptureDispatch::Frame { frame },
-                            Err(err) => CaptureDispatch::Error { err, capture_queue },
-                        },
-                    },
+                    Some(capture_queue_for_frame) => {
+                        match runtime.pending_values.remove(&timestamp_us) {
+                            None => CaptureDispatch::Error {
+                                err: crate::error::Error::NoAvailableBuffer,
+                                capture_queue,
+                            },
+                            Some(user_data) => match DecodedFrame::new(
+                                capture_queue_for_frame,
+                                shared.pending_async_errors.clone(),
+                                index,
+                                bytesused,
+                                timestamp_us,
+                                user_data,
+                            ) {
+                                Ok(frame) => CaptureDispatch::Frame { frame },
+                                Err(err) => CaptureDispatch::Error { err, capture_queue },
+                            },
+                        }
+                    }
                 }
             }
             Err(_) => CaptureDispatch::Error {
