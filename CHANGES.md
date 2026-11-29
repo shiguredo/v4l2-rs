@@ -11,6 +11,9 @@
 
 ## develop
 
+- [UPDATE] `shiguredo_libcamera` を 2026.2.0 に更新する
+  - @melpon
+
 ## 2026.2.0
 
 **リリース日**: 2026-08-25
