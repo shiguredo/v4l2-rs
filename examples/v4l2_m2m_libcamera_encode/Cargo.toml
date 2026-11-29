@@ -11,7 +11,7 @@ libc = "0.2"
 # CLI 引数のパースに利用する
 noargs = "0.4"
 # libcamera カメラのキャプチャに利用する
-shiguredo_libcamera = "2026.1.0"
+shiguredo_libcamera = "2026.2.0"
 # MP4 ファイルの書き出しに利用する
 shiguredo_mp4 = "2026.3.0"
 shiguredo_v4l2 = { path = "../.." }

@@ -1,7 +1,7 @@
 # shiguredo_libcamera を 2026.2.0 に更新して libcamera 0.8.0 に対応する
 
 - Created: 2026-11-29
-- Completed:
+- Completed: 2026-11-29
 - Branch: feature/update-libcamera-0-8-0
 - Polished:
 
@@ -32,6 +32,12 @@ Raspberry Pi OS trixie の libcamera 0.8.0 で `v4l2_m2m_libcamera_encode` を�
 - `cargo build -p v4l2_m2m_libcamera_encode --target aarch64-unknown-linux-gnu --release` が成功する。
 - CI の `Build (aarch64)` と `Verify (Raspberry Pi)` の `Run libcamera_encode` が成功する。
 - 実機で `cargo test --workspace` から `--exclude v4l2_m2m_libcamera_encode` を外しても成功する。
+
+## 解決方法
+
+`shiguredo_libcamera` を 2026.2.0 に更新し、`Cargo.lock` を再生成した。2026.2.0 は C++20 でビルドされ、libcamera 0.8.0 の `std::span` を使う API に対応している。example の Rust コードに API 差分はなく、変更は不要だった。`CHANGES.md` に `[UPDATE]` を追加した。
+
+Raspberry Pi (libcamera 0.8.0) で `cargo check --workspace`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo build -p v4l2_m2m_libcamera_encode --release`、`cargo test --workspace` が成功することを確認した。
 
 ## 変更対象
 
