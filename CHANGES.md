@@ -17,6 +17,8 @@
   - @melpon
 - [FIX] `H264Decoder` が B フレームを含むストリームで `user_data` とフレームの対応を誤る問題を修正する
   - @melpon
+- [FIX] Poller が ioctl の `EINTR` で永久停止し、以降のフレームを受け取れなくなる問題を修正する
+  - @melpon
 
 ### misc
 
