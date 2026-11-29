@@ -123,6 +123,12 @@ V4L2 用語の OUTPUT は「カーネルへの入力 (YUV)」、CAPTURE は「�
 - `VIDIOC_SUBSCRIBE_EVENT` の成否は内部で自動判定され、購読に失敗したデバイス (非対応) ではイベント購読なしで動作する。この場合は `on_resolution_changed` が呼ばれないため、呼び出し側で適切な解像度ハンドリングが必要。
 - `H264Decoder::resolution()` は CAPTURE 確保前は `None`、確保後は `Some(Resolution)`。
 
+#### `user_data` の対応付け
+
+- `decode()` に渡した `user_data` は、同じ呼び出しで渡した `timestamp_us` をキーにして保持され、CAPTURE 完了時に同じタイムスタンプを持つ `DecodedFrame` へ引き継がれる。B フレームを含むストリームでデコーダーの出力順が入力順と異なっても、`user_data` は対応するフレームに紐付く。
+- `timestamp_us` は、まだ CAPTURE が通知されていないフレームの間で一意でなければならない。重複した `timestamp_us` を渡すと `Error::InvalidFormat` を返す。
+- 対応付けは、ドライバーが OUTPUT のタイムスタンプを CAPTURE へ搬送することを前提とする (ライブラリは OUTPUT に `V4L2_BUF_FLAG_TIMESTAMP_COPY` を指定する)。bcm2835-codec はこの搬送に対応している。
+
 ### 画像変換器 (`ImageConverter<T>`)
 
 | 型 | 説明 | 主要メソッド |
@@ -420,4 +426,5 @@ impl EncodeHandler for MyHandler {
 - **画像変換器のフォーマット**: 入力/出力ともに `Yuv420` / `Nv12` のみ。`H264` を指定すると `Error::InvalidFormat`。
 - **コントロール失敗の許容**: `EncoderConfig` の各 V4L2 コントロール (Profile / Level / I-Period / Repeat SPS/PPS / Bitrate) はデバイスによって未対応の場合があり、初期化時の `S_CTRL` 失敗は無視する (非致命的)。
 - **バッファサイズ**: エンコーダーの H.264 出力 (CAPTURE) とデコーダーの H.264 入力 (OUTPUT) は固定で 512KB の `sizeimage` を要求する。極端に大きなフレームでは `Error::InputTooLarge` の可能性がある。
+- **`user_data` の対応付け**: 対応付けは `timestamp_us` をキーとする。OUTPUT のタイムスタンプを CAPTURE に搬送しないドライバーや、1 つの OUTPUT バッファから複数の CAPTURE バッファを生成するドライバーでは対応付けできない。
 - **タイムスタンプ精度**: `timestamp_us` は `struct timeval` (`tv_sec * 1_000_000 + tv_usec`) で扱うため、マイクロ秒精度。

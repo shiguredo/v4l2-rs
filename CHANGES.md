@@ -11,7 +11,16 @@
 
 ## develop
 
+- [CHANGE] `H264Decoder` の `timestamp_us` は保留中のフレーム間で一意であることを要求する
+  - @melpon
 - [UPDATE] `shiguredo_libcamera` を 2026.2.0 に更新する
+  - @melpon
+- [FIX] `H264Decoder` が B フレームを含むストリームで `user_data` とフレームの対応を誤る問題を修正する
+  - @melpon
+
+### misc
+
+- [ADD] `H264Decoder` の B フレーム時の `user_data` 対応と重複した `timestamp_us` の拒否を検証する実機テストを追加する
   - @melpon
 
 ## 2026.2.0
