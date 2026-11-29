@@ -80,10 +80,18 @@ struct RequeueToken {
 
 impl RequeueToken {
     fn requeue(self) {
-        if let Err(err) = self.capture_queue.enqueue(self.index)
-            && let Ok(mut pending) = self.pending_async_errors.lock()
-        {
-            pending.push_back(err);
+        if let Err(err) = self.capture_queue.enqueue(self.index) {
+            // pending_async_errors の配送は handle_event の冒頭でしか行わない。
+            // ポーラー停止後にフレームが Drop されると配送されないため、
+            // エラーを失わないよう tracing のイベントも発行する。
+            tracing::error!(
+                index = self.index,
+                error = %err,
+                "failed to requeue capture buffer"
+            );
+            if let Ok(mut pending) = self.pending_async_errors.lock() {
+                pending.push_back(err);
+            }
         }
     }
 }

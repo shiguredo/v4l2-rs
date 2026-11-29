@@ -21,3 +21,5 @@ members = [
 [dependencies]
 # V4L2 ioctl / mmap などのシステムコールを呼び出すために利用する
 libc = "0.2"
+# ログ出力に利用する
+tracing = "0.1"
