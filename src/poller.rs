@@ -197,8 +197,10 @@ impl Poller {
                 }
                 Ok(())
             }
+            // EAGAIN と EINTR はポーリングを継続すべき一時的な状態なので、
+            // イベントを通知せずに次の poll を待つ。
             Err(crate::error::Error::Ioctl { source, .. })
-                if source.raw_os_error() == Some(libc::EAGAIN) =>
+                if matches!(source.raw_os_error(), Some(libc::EAGAIN | libc::EINTR)) =>
             {
                 Ok(())
             }
@@ -261,8 +263,10 @@ impl Poller {
 
         match sys::ioctl_dqbuf(config.device.raw_fd(), &mut buf) {
             Ok(()) => Ok(Some(PollEvent::OutputDequeued { index: buf.index })),
+            // EAGAIN はデキューできるバッファが無い正常な状態、
+            // EINTR はシグナルによる中断なので、イベントを通知せずに次の poll を待つ。
             Err(crate::error::Error::Ioctl { source, .. })
-                if source.raw_os_error() == Some(libc::EAGAIN) =>
+                if matches!(source.raw_os_error(), Some(libc::EAGAIN | libc::EINTR)) =>
             {
                 Ok(None)
             }
@@ -295,8 +299,10 @@ impl Poller {
                     tv_usec: buf.timestamp.tv_usec,
                 },
             })),
+            // EAGAIN はデキューできるバッファが無い正常な状態、
+            // EINTR はシグナルによる中断なので、イベントを通知せずに次の poll を待つ。
             Err(crate::error::Error::Ioctl { source, .. })
-                if source.raw_os_error() == Some(libc::EAGAIN) =>
+                if matches!(source.raw_os_error(), Some(libc::EAGAIN | libc::EINTR)) =>
             {
                 Ok(None)
             }

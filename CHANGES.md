@@ -21,6 +21,8 @@
   - @melpon
 - [FIX] `ImageConverter` が奇数解像度で `sizeimage` を不足させ、大きな解像度でオーバーフローする問題を修正する
   - @melpon
+- [FIX] Poller が ioctl の `EINTR` で永久停止し、以降のフレームを受け取れなくなる問題を修正する
+  - @melpon
 
 ### misc
 
