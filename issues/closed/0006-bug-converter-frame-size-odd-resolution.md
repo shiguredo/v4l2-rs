@@ -1,7 +1,7 @@
 # ImageConverter::frame_size が奇数解像度で必要バイト数と乖離しオーバーフローする問題を修正する
 
 - Created: 2026-08-21
-- Completed:
+- Completed: 2026-11-29
 - Branch: feature/fix-converter-frame-size-odd-resolution
 - Polished: 2026-08-23
 
@@ -36,3 +36,11 @@
 
 - `src/converter.rs`（`ImageConverter::frame_size` の削除、呼び出し箇所の置き換え）
 - `CHANGES.md`（`[FIX]` として追加）
+
+## 解決方法
+
+`ImageConverter::frame_size` を削除し、`Resolution::yuv420_size()` を使う `ImageConverter::frame_bytes` に置き換えた。`sizeimage` には `bytesperline` に合わせて stride を `width` とした 1 フレーム分のバイト数を指定し、`u32` に収まらない解像度では `Error::InvalidFormat` を返す。
+
+- 奇数解像度 5x5 の `sizeimage` は 43 バイトになり、平面分割の合計と一致する
+- `u32::MAX` 級の解像度では panic せず `Error::InvalidFormat` を返す
+- 実機で奇数解像度 5x5 の変換と過大な解像度の拒否を検証するテストを追加した

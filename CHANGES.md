@@ -19,10 +19,14 @@
   - @melpon
 - [FIX] コーデックの Drop 後にフレームの再キューが失敗した場合に、エラーが通知されず失われる問題を修正する
   - @melpon
+- [FIX] `ImageConverter` が奇数解像度で `sizeimage` を不足させ、大きな解像度でオーバーフローする問題を修正する
+  - @melpon
 
 ### misc
 
 - [ADD] `H264Decoder` の B フレーム時の `user_data` 対応と重複した `timestamp_us` の拒否を検証する実機テストを追加する
+  - @melpon
+- [ADD] `ImageConverter` の奇数解像度での変換と過大な解像度の拒否を検証する実機テストを追加する
   - @melpon
 
 ## 2026.2.0
