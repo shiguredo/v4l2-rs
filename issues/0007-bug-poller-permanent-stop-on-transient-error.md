@@ -1,7 +1,7 @@
 # Poller が transient error でも永久停止しリカバリ経路が無い問題を修正する
 
 - Created: 2026-08-21
-- Completed:
+- Completed: 2026-11-29
 - Branch: feature/fix-poller-permanent-stop-on-transient-error
 - Polished: 2026-08-23
 
@@ -42,3 +42,15 @@
 
 - `src/poller.rs`（`Poller::poll_loop` および `try_dequeue_output` / `try_dequeue_capture` / `handle_source_event` の errno 分類）
 - `CHANGES.md`（`[FIX]` として追加）
+
+## 解決方法
+
+`EIO` と `EINTR` を区別し、`EINTR` のみを「次の poll を待つ」扱いにした。
+
+- `EINTR` は blocking ioctl が実際に待っている間にシグナルで中断されたときに返る。従来はこれを致命的エラーとして扱い、`PollEvent::Error` を配送したうえでポーリングを停止していた。`EAGAIN` と同様にイベントを通知せず次の poll を待つように変更した
+- `EIO` は対象ドライバーでは発生しないため、errno の分類と連続回数の上限は実装していない
+  - bcm2835-codec の `VIDIOC_DQBUF` は `v4l2_m2m_ioctl_dqbuf` を経由する。vb2 の DQBUF が `-EIO` を返すのは `q->error` が立っている場合だけで、`q->error` を設定する `vb2_queue_error()` をこのドライバーは呼ばない
+  - M2M コーデックの仕様 (`dev-encoder.rst` / `dev-decoder.rst`) は `EIO` を復帰不能な失敗とし、復旧には両キューを停止してバッファを解放し、再初期化することを要求している。`vidioc-qbuf.rst` の「一時的な問題」の記述は M2M コーデックには該当しない
+  - このため、完了条件のうち `EIO` が transient であることを前提とする項目は達成できない。修正は `EINTR` の扱いに限定した
+- Raspberry Pi 4 (Linux 6.18.60+rpt-rpi-v8) で `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` が成功した
+- `EINTR` はシグナルによる中断が必要なため、既存の実機テストでは確認していない
