@@ -80,10 +80,18 @@ struct RequeueToken {
 
 impl RequeueToken {
     fn requeue(self) {
-        if let Err(err) = self.capture_queue.enqueue(self.index)
-            && let Ok(mut pending) = self.pending_async_errors.lock()
-        {
-            pending.push_back(err);
+        if let Err(err) = self.capture_queue.enqueue(self.index) {
+            // pending_async_errors の配送は handle_event の冒頭でしか行わない。
+            // ポーラー停止後にフレームが Drop されると配送されないため、
+            // エラーを失わないよう tracing のイベントも発行する。
+            tracing::error!(
+                index = self.index,
+                error = %err,
+                "failed to requeue capture buffer"
+            );
+            if let Ok(mut pending) = self.pending_async_errors.lock() {
+                pending.push_back(err);
+            }
         }
     }
 }
@@ -536,7 +544,7 @@ impl<T: Send + 'static> ImageConverter<T> {
         pix_mp.colorspace = sys::V4L2_COLORSPACE_DEFAULT;
         pix_mp.num_planes = 1;
         pix_mp.plane_fmt[0].bytesperline = width;
-        pix_mp.plane_fmt[0].sizeimage = Self::frame_size(width, height) as u32;
+        pix_mp.plane_fmt[0].sizeimage = Self::frame_bytes(width, height, name)?;
 
         sys::ioctl_s_fmt(fd, &mut fmt)?;
 
@@ -571,7 +579,7 @@ impl<T: Send + 'static> ImageConverter<T> {
         pix_mp.colorspace = sys::V4L2_COLORSPACE_DEFAULT;
         pix_mp.num_planes = 1;
         pix_mp.plane_fmt[0].bytesperline = width;
-        pix_mp.plane_fmt[0].sizeimage = Self::frame_size(width, height) as u32;
+        pix_mp.plane_fmt[0].sizeimage = Self::frame_bytes(width, height, name)?;
 
         sys::ioctl_s_fmt(fd, &mut fmt)?;
 
@@ -589,8 +597,23 @@ impl<T: Send + 'static> ImageConverter<T> {
         })
     }
 
-    fn frame_size(width: u32, height: u32) -> usize {
-        (width as usize) * (height as usize) * 3 / 2
+    /// 指定した解像度のフレーム 1 枚分のバイト数を返す。
+    ///
+    /// 変換器が扱う I420 と NV12 はどちらも 4:2:0 で、平面の合計サイズは同じになる。
+    /// `name` はエラーメッセージに含める解像度の名前として使う。
+    /// `sizeimage` に指定できる `u32` の範囲に収まらない解像度では
+    /// `Error::InvalidFormat` を返す。
+    fn frame_bytes(width: u32, height: u32, name: &str) -> crate::error::Result<u32> {
+        // `bytesperline` に `width` を指定しているため、stride も `width` として計算する。
+        let bytes = Resolution {
+            width,
+            height,
+            stride: width,
+        }
+        .yuv420_size();
+        u32::try_from(bytes).map_err(|_| crate::error::Error::InvalidFormat {
+            reason: format!("{name} is too large for sizeimage: {width}x{height}"),
+        })
     }
 }
 
