@@ -1,7 +1,7 @@
 # pending_async_errors が Drop 後に配送されず silently 失われる問題を修正する
 
 - Created: 2026-08-21
-- Completed:
+- Completed: 2026-11-29
 - Branch: feature/fix-pending-async-errors-lost-after-drop
 - Polished: 2026-08-23
 
@@ -42,3 +42,11 @@
 - `src/decoder.rs`（同上）
 - `src/converter.rs`（同上）
 - `CHANGES.md`（`[FIX]` として追加）
+
+## 解決方法
+
+`RequeueToken::requeue` の再キュー失敗時に `tracing::error!` のイベントを発行するようにした。`pending_async_errors` への push は既存どおり行い、コーデック生存中は既存の経路でハンドラーへ配送される。
+
+- `Cargo.toml` に `tracing = "0.1"` を追加した
+- `src/encoder.rs` / `src/decoder.rs` / `src/converter.rs` の `RequeueToken::requeue` で、失敗時に `index` と `error` フィールドを持つ `tracing::error!` イベントを発行する
+- subscriber を設定していないアプリケーションではイベントは破棄されるが、ライブラリが標準エラー出力へ直接書かず、出力先の決定を利用者に委ねる設計とした
