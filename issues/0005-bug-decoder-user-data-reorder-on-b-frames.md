@@ -1,7 +1,7 @@
 # H264Decoder が B フレームを含むストリームで user_data とフレームの対応を誤る問題を修正する
 
 - Created: 2026-08-21
-- Completed:
+- Completed: 2026-11-29
 - Branch: feature/fix-decoder-user-data-reorder-on-b-frames
 - Polished: 2026-08-23
 
@@ -34,6 +34,14 @@ H.264 High profile などデコード順とプレゼンテーション順が異�
 - 通常の I / P フレームのみのストリームでも既存の挙動が変わらない
 - `cargo test --workspace` および `cargo clippy --workspace --all-targets -- -D warnings` が成功する
 - 実機（Raspberry Pi + bcm2835-codec）でエンコード → デコードのラウンドトリップ（`tests/test_converter.rs::test_converter_pipeline_all_mmap` 等）が引き続き成功する
+
+## 解決方法
+
+`H264Decoder` の `pending_values` を `HashMap<i64, T>` に変更し、`decode()` に渡した `timestamp_us` をキーに `user_data` を保持して、CAPTURE 完了時に同じタイムスタンプで取り出すようにした。B フレームを含むストリームでも、デコード順とプレゼンテーション順が異なる場合に対応する `user_data` がフレームに紐付く。
+
+設計方針では `BTreeMap<i64, VecDeque<T>>` で同一タイムスタンプを FIFO 対応する予定だったが、同一タイムスタンプのフレームは B フレームの並べ替え時に区別できないため、保留中のフレームと重複する `timestamp_us` を `Error::InvalidFormat` で拒否する方式に変更した。この挙動変更は `CHANGES.md` の `[CHANGE]` に記録した。
+
+B フレーム入りの H.264 を使った実機テストを追加し、`skills/shiguredo-v4l2/SKILL.md` の `user_data` の対応付けと既知の制限事項を更新した。PR #12 で CI の `Build (aarch64)` と `Verify (Raspberry Pi)` が成功し、develop にマージされた。
 
 ## 変更対象
 
