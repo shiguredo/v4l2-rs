@@ -17,6 +17,8 @@
   - @melpon
 - [FIX] `H264Decoder` が B フレームを含むストリームで `user_data` とフレームの対応を誤る問題を修正する
   - @melpon
+- [FIX] 解像度変更中に古い `DecodedFrame` が drop されると、古い CAPTURE バッファへの再キューが新しい CAPTURE バッファを破壊する問題を修正する
+  - @melpon
 
 ### misc
 

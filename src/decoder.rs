@@ -462,14 +462,20 @@ impl<H: DecodeHandler> H264Decoder<H> {
                 .lock()
                 .map_err(|_| crate::error::Error::PollerAborted)?;
 
+            // 古い CAPTURE キューを無効化してから STREAMOFF する。
+            // requeue と deactivate が同じ active ロックで直列化されるため、
+            // STREAMOFF 後に古いキューへ QBUF が発行されることはない。
+            let old_capture_queue = runtime.capture_queue.take();
+            if let Some(old_capture_queue) = &old_capture_queue {
+                old_capture_queue.deactivate();
+            }
+
             // CAPTURE ストリームを停止 (開始済みの場合)
             if runtime.capture_started {
                 let _ = sys::ioctl_streamoff(fd, sys::V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
                 runtime.capture_started = false;
             }
-
-            // 古い CAPTURE バッファを解放
-            runtime.capture_queue = None;
+            drop(old_capture_queue);
 
             // G_FMT で新しい解像度を取得
             let mut fmt = sys::zeroed_format(sys::V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
@@ -615,7 +621,10 @@ impl<H: DecodeHandler> Drop for H264Decoder<H> {
         let fd = self.device.raw_fd();
 
         if let Ok(mut runtime) = self.shared.runtime.lock() {
-            // CAPTURE キューを解放
+            // デコーダー終了後に古いキューへ QBUF しないよう無効化する。
+            if let Some(capture_queue) = runtime.capture_queue.as_ref() {
+                capture_queue.deactivate();
+            }
             if runtime.capture_started {
                 let _ = sys::ioctl_streamoff(fd, sys::V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
             }

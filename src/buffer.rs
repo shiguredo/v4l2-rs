@@ -67,11 +67,8 @@ pub(crate) struct BufferPlane {
     pub length: u32,
 }
 
-/// REQBUFS で確保された一連のバッファ。
+/// 1 回の `VIDIOC_REQBUFS` で確保した V4L2 バッファ群。
 pub(crate) struct BufferSet {
-    device: Arc<Device>,
-    buf_type: u32,
-    memory: u32,
     buffers: Vec<Vec<BufferPlane>>,
 }
 
@@ -94,6 +91,19 @@ impl BufferSet {
             flags: 0,
             reserved: [0; 3],
         };
+        // sys::ioctl_reqbufs() で DMA メモリを確保する
+        //
+        // ここで確保する DMA メモリは、BufferSet の中で明示的な解放処理を行わない。
+        // この DMA メモリは、この領域を参照する mmap や DMABUF fd が全て解放されたら
+        // 自動的に解放されるからである。
+        //
+        // こうすることで、利用者が DMA メモリを触っている途中でも BufferSet を
+        // 作り直すことが可能になる（※）。
+        //
+        // ※これが可能なのは V4L2_BUF_CAP_SUPPORTS_ORPHANED_BUFS に対応している
+        // 　ドライバーのみ。未対応の場合、参照が残っている時に再度 ioctl_reqbufs() を
+        // 　実行すると EBUSY を返す。
+        // 　Raspberry Pi のドライバーは対応しているため、この実装で問題なく動作する。
         sys::ioctl_reqbufs(device.raw_fd(), &mut req)?;
 
         let actual_count = req.count;
@@ -154,12 +164,7 @@ impl BufferSet {
             buffers.push(vec![plane_info]);
         }
 
-        Ok(BufferSet {
-            device,
-            buf_type,
-            memory,
-            buffers,
-        })
+        Ok(BufferSet { buffers })
     }
 
     /// バッファ数を取得する。
@@ -200,23 +205,5 @@ impl BufferSet {
             PlaneMapping::DmaBuf(fd) => Some(fd.as_raw_fd()),
             PlaneMapping::Mmap(_) | PlaneMapping::None => None,
         }
-    }
-}
-
-impl Drop for BufferSet {
-    fn drop(&mut self) {
-        // バッファ (mmap 領域/DMABUF fd) を先に解放
-        self.buffers.clear();
-
-        // REQBUFS count=0 でカーネル側のバッファを解放
-        let mut req = sys::v4l2_requestbuffers {
-            count: 0,
-            r#type: self.buf_type,
-            memory: self.memory,
-            capabilities: 0,
-            flags: 0,
-            reserved: [0; 3],
-        };
-        let _ = sys::ioctl_reqbufs(self.device.raw_fd(), &mut req);
     }
 }
