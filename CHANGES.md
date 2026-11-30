@@ -17,6 +17,8 @@
   - @melpon
 - [FIX] `H264Decoder` が B フレームを含むストリームで `user_data` とフレームの対応を誤る問題を修正する
   - @melpon
+- [FIX] 解像度変更中に古い `DecodedFrame` が drop されると、古い CAPTURE バッファへの再キューが新しい CAPTURE バッファを破壊する問題を修正する
+  - @melpon
 - [FIX] コーデックの Drop 後にフレームの再キューが失敗した場合に、エラーが通知されず失われる問題を修正する
   - @melpon
 - [FIX] `ImageConverter` が奇数解像度で `sizeimage` を不足させ、大きな解像度でオーバーフローする問題を修正する

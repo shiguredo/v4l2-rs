@@ -1,4 +1,5 @@
-//! H.264 デコーダーのデコード結果と `user_data` の対応、および `timestamp_us` の重複拒否に関するテスト。
+//! H.264 デコーダーのデコード結果と `user_data` の対応、`timestamp_us` の重複拒否、
+//! および解像度変更時の CAPTURE バッファ再キューの安全性に関するテスト。
 //!
 //! このファイルのテストは Raspberry Pi の bcm2835-codec デバイス (`/dev/video10`) を必要とする。
 
@@ -7,7 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use shiguredo_v4l2::v4l2_m2m::{
-    DecodeInput, DecoderConfig, Error, FnDecodeHandler, H264Decoder, Resolution,
+    DecodeInput, DecodedFrame, DecoderConfig, Error, FnDecodeHandler, H264Decoder, Resolution,
 };
 
 // B フレームを含む H.264 の Annex B ビットストリーム
@@ -15,6 +16,43 @@ const BFRAME_H264: &[u8] = include_bytes!("data/bframe-320x240-h264.h264");
 
 // ストリームのフレーム数
 const FRAME_COUNT: usize = 30;
+// 解像度変更を含むストリームの 1 セグメントあたりのフレーム数
+const RESOLUTION_CHANGE_SEGMENT_FRAMES: usize = 15;
+// 解像度変更を含むストリームの単色フレームの luma 生成規則
+const RESOLUTION_CHANGE_LUMA_STEP: f64 = 8.0;
+const RESOLUTION_CHANGE_LUMA_CYCLE: i64 = 15;
+
+// 解像度変更のテストに使用するフィクスチャ。
+struct ResolutionChangeFixture {
+    // H.264 の Annex B ビットストリーム
+    data: &'static [u8],
+    // 1 つ目のセグメントの解像度
+    first_resolution: (u32, u32),
+    // 2 つ目のセグメントの解像度
+    second_resolution: (u32, u32),
+    // 3 つ目のセグメントの解像度
+    third_resolution: (u32, u32),
+}
+
+// 解像度が縮小する方向の変更を含むフィクスチャ。
+// 1 つ目のフレームを保持したまま 2 つ目の解像度へ縮小し、3 つ目で元の解像度へ戻す。
+const SHRINK_FIXTURE: ResolutionChangeFixture = ResolutionChangeFixture {
+    data: include_bytes!("data/resolution-change-shrink-320x240-to-160x128-h264.h264"),
+    first_resolution: (320, 240),
+    second_resolution: (160, 128),
+    third_resolution: (320, 240),
+};
+
+// 解像度が拡大する方向の変更を含むフィクスチャ。
+// 1 つ目のフレームを保持したまま 2 つ目の解像度へ拡大し、3 つ目では元のサイズより
+// 大きい解像度へさらに拡大する。
+// HWA の実装によっては縮小では CAPTURE バッファを再確保しないため、拡大方向も検証する。
+const GROW_FIXTURE: ResolutionChangeFixture = ResolutionChangeFixture {
+    data: include_bytes!("data/resolution-change-grow-320x240-to-1280x720-h264.h264"),
+    first_resolution: (320, 240),
+    second_resolution: (640, 480),
+    third_resolution: (1280, 720),
+};
 // 投入するタイムスタンプの間隔 (30 FPS)
 const FRAME_INTERVAL_US: i64 = 33_333;
 // 単色フレームの luma 生成規則
@@ -38,6 +76,7 @@ const AU_ORDER: [i64; FRAME_COUNT] = [
 ];
 
 struct OutputFrame {
+    resolution: Resolution,
     timestamp_us: i64,
     user_data: i64,
     average_luma: f64,
@@ -108,6 +147,32 @@ fn fill_access_unit(buf: &mut [u8], access_unit: &[u8]) -> Option<usize> {
     Some(access_unit.len())
 }
 
+// アクセスユニットを 1 つデコードキューへ投入する。出力バッファが枯渇した場合は、
+// ポーラースレッドがバッファを返すまで待つ。
+fn decode_access_unit(
+    decoder: &mut H264Decoder<FnDecodeHandler<i64>>,
+    access_unit: &[u8],
+    timestamp_us: i64,
+    user_data: i64,
+    frame_no: usize,
+    start: Instant,
+) {
+    let mut fill = |buf: &mut [u8], _user_data: &i64| fill_access_unit(buf, access_unit);
+    loop {
+        match decoder.decode(DecodeInput::Mmap(&mut fill), timestamp_us, user_data) {
+            Ok(()) => return,
+            Err(Error::NoAvailableBuffer) => {
+                assert!(
+                    start.elapsed() < TIMEOUT,
+                    "フレーム {frame_no} の投入がタイムアウトしました"
+                );
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err(err) => panic!("フレーム {frame_no} の投入に失敗しました: {err}"),
+        }
+    }
+}
+
 // B フレーム入りストリームをデコードし、出力フレームと解像度を返す。
 fn decode_bframe_stream() -> (Vec<OutputFrame>, Resolution) {
     let access_units = split_access_units(BFRAME_H264);
@@ -140,6 +205,7 @@ fn decode_bframe_stream() -> (Vec<OutputFrame>, Resolution) {
                     let data = frame.data().expect("MMAP 出力のデータがありません");
                     let average_luma = y_plane_average(data, resolution);
                     let _ = tx.send(OutputFrame {
+                        resolution,
                         timestamp_us: frame.timestamp_us(),
                         user_data: *frame.user_data(),
                         average_luma,
@@ -331,4 +397,264 @@ fn test_decode_duplicate_timestamp_is_rejected() {
 
     // ポーラーを再開して、デコーダーを正常に drop できるようにする。
     drop(resume_tx);
+}
+
+// mpsc の受信タイムアウトをテストの失敗として扱う。
+fn recv_or_panic<T>(rx: &mpsc::Receiver<T>, message: &str) -> T {
+    match rx.recv_timeout(TIMEOUT) {
+        Ok(value) => value,
+        Err(err) => panic!("{message}: {err}"),
+    }
+}
+
+// 解像度変更のフィクスチャを使って、古いフレームを保持したままの解像度変更と、
+// その後の解像度変更を検証する。
+fn run_resolution_change_test(fixture: &ResolutionChangeFixture) {
+    let access_units = split_access_units(fixture.data);
+    assert_eq!(
+        access_units.len(),
+        RESOLUTION_CHANGE_SEGMENT_FRAMES * 3,
+        "アクセスユニット数が想定と異なります"
+    );
+
+    let (output_tx, output_rx) = mpsc::channel::<OutputFrame>();
+    let (change_tx, change_rx) = mpsc::channel::<Resolution>();
+    let (held_tx, held_rx) = mpsc::channel::<()>();
+    let resolution = Arc::new(Mutex::new(None::<Resolution>));
+    let held_frame = Arc::new(Mutex::new(None::<DecodedFrame<i64>>));
+
+    let resolution_decoded = resolution.clone();
+    let resolution_changed = resolution.clone();
+    let held_frame_decoded = held_frame.clone();
+    let first_segment_resolution = fixture.first_resolution;
+
+    let mut decoder = H264Decoder::new(
+        DecoderConfig {
+            // 解像度変更中も OUTPUT と CAPTURE の両方にバッファの余裕を持たせる。
+            output_buffer_count: 16,
+            capture_buffer_count: 16,
+            ..DecoderConfig::new()
+        },
+        FnDecodeHandler::<i64>::new(
+            move |result| match result {
+                Ok(frame) => {
+                    let resolution = (*resolution_decoded
+                        .lock()
+                        .expect("解像度のロックに失敗しました"))
+                    .expect("解像度が通知されていません");
+                    let data = frame.data().expect("MMAP 出力のデータがありません");
+                    let average_luma = y_plane_average(data, resolution);
+
+                    // 1 つ目のセグメントのフレームを 1 枚だけ保持し、2 回目の解像度変更後に
+                    // drop する。それ以外のフレームは即座に drop して CAPTURE バッファを返す。
+                    if (resolution.width, resolution.height) == first_segment_resolution {
+                        let mut held = held_frame_decoded
+                            .lock()
+                            .expect("保持フレームのロックに失敗しました");
+                        if held.is_none()
+                            && (*frame.user_data() as usize) < RESOLUTION_CHANGE_SEGMENT_FRAMES
+                        {
+                            *held = Some(frame);
+                            let _ = held_tx.send(());
+                            return;
+                        }
+                    }
+
+                    let output = OutputFrame {
+                        resolution,
+                        timestamp_us: frame.timestamp_us(),
+                        user_data: *frame.user_data(),
+                        average_luma,
+                    };
+                    // フレームの drop (CAPTURE バッファの再キュー) を完了させてから
+                    // 出力を送る。テスト側は出力の受信だけで再キューの完了を判断できる。
+                    drop(frame);
+                    let _ = output_tx.send(output);
+                }
+                Err(err) => panic!("デコードエラー: {err}"),
+            },
+            move |new_resolution| {
+                *resolution_changed
+                    .lock()
+                    .expect("解像度のロックに失敗しました") = Some(new_resolution);
+                let _ = change_tx.send(new_resolution);
+            },
+        ),
+    )
+    .expect("デコーダーの初期化に失敗しました");
+
+    let start = Instant::now();
+
+    // 1 つ目の解像度のフレームを投入する。
+    for (frame_no, access_unit) in access_units
+        .iter()
+        .enumerate()
+        .take(RESOLUTION_CHANGE_SEGMENT_FRAMES)
+    {
+        decode_access_unit(
+            &mut decoder,
+            access_unit,
+            frame_no as i64 * FRAME_INTERVAL_US,
+            frame_no as i64,
+            frame_no,
+            start,
+        );
+    }
+
+    // 最初の解像度変更が通知され、保持対象のフレームが得られるまで待つ。
+    let first_resolution = recv_or_panic(&change_rx, "最初の解像度変更が通知されませんでした");
+    assert_eq!(
+        (first_resolution.width, first_resolution.height),
+        fixture.first_resolution,
+        "最初の解像度が想定と異なります"
+    );
+    recv_or_panic(&held_rx, "保持対象のフレームがデコードされませんでした");
+
+    // 保持したフレーム以外の 1 つ目の解像度の出力を受け取り、古いキューのフレームが
+    // 再キューされるのを待つ。2 つ目の解像度の SPS を投入する前にここで待つことで、
+    // 解像度変更中に古いキューのフレームが再キューされるのを避ける。
+    let mut outputs = Vec::new();
+    let mut first_output_count = 0;
+    while first_output_count < RESOLUTION_CHANGE_SEGMENT_FRAMES - 1 {
+        let output = recv_or_panic(&output_rx, "1 つ目の解像度の出力待ちがタイムアウトしました");
+        if (output.resolution.width, output.resolution.height) == fixture.first_resolution
+            && output.user_data < RESOLUTION_CHANGE_SEGMENT_FRAMES as i64
+        {
+            first_output_count += 1;
+        }
+        outputs.push(output);
+    }
+
+    // 2 つ目の解像度のフレームを投入する。古いフレームを保持したままなので、
+    // 古い CAPTURE キューへの外部参照が残っている。
+    for (frame_no, access_unit) in access_units
+        .iter()
+        .enumerate()
+        .skip(RESOLUTION_CHANGE_SEGMENT_FRAMES)
+        .take(RESOLUTION_CHANGE_SEGMENT_FRAMES)
+    {
+        decode_access_unit(
+            &mut decoder,
+            access_unit,
+            frame_no as i64 * FRAME_INTERVAL_US,
+            frame_no as i64,
+            frame_no,
+            start,
+        );
+    }
+
+    let second_resolution = recv_or_panic(&change_rx, "2 回目の解像度変更が通知されませんでした");
+    assert_eq!(
+        (second_resolution.width, second_resolution.height),
+        fixture.second_resolution,
+        "2 回目の解像度が想定と異なります"
+    );
+
+    // 2 回目の解像度変更後に古いフレームを drop する。この drop は古い CAPTURE キューへの
+    // 再キューとバッファ解放を試みるが、新しい CAPTURE キューへ影響してはならない。
+    let old_frame = held_frame
+        .lock()
+        .expect("保持フレームのロックに失敗しました")
+        .take()
+        .expect("保持対象のフレームがありません");
+    let old_user_data = *old_frame.user_data();
+    let old_data = old_frame
+        .data()
+        .expect("古いフレームの MMAP データがありません");
+    assert!(
+        old_data.len() >= first_resolution.yuv420_size(),
+        "古いフレームのデータサイズが不足しています: len={}, expected={}",
+        old_data.len(),
+        first_resolution.yuv420_size()
+    );
+    let old_average_luma = y_plane_average(old_data, first_resolution);
+    let expected_luma = LUMA_BASE
+        + (old_user_data % RESOLUTION_CHANGE_LUMA_CYCLE) as f64 * RESOLUTION_CHANGE_LUMA_STEP;
+    assert!(
+        (old_average_luma - expected_luma).abs() <= LUMA_TOLERANCE,
+        "古いフレームの luma が想定と異なります: actual={old_average_luma:.3}, expected={expected_luma:.3}"
+    );
+    drop(old_frame);
+
+    // 2 つ目の解像度の出力をすべて受け取り、2 つ目のキューのフレームが
+    // 再キューされるのを待ってから 3 つ目の解像度へ進む。
+    let mut second_output_count = 0;
+    while second_output_count < RESOLUTION_CHANGE_SEGMENT_FRAMES {
+        let output = recv_or_panic(&output_rx, "2 つ目の解像度の出力待ちがタイムアウトしました");
+        if (output.resolution.width, output.resolution.height) == fixture.second_resolution
+            && output.user_data >= RESOLUTION_CHANGE_SEGMENT_FRAMES as i64
+            && output.user_data < (RESOLUTION_CHANGE_SEGMENT_FRAMES * 2) as i64
+        {
+            second_output_count += 1;
+        }
+        outputs.push(output);
+    }
+
+    // 3 つ目の解像度のフレームを投入する。2 回目の解像度変更で確保したバッファが
+    // 壊れていなければ、解像度変更とデコードが成功する。
+    for (frame_no, access_unit) in access_units
+        .iter()
+        .enumerate()
+        .skip(RESOLUTION_CHANGE_SEGMENT_FRAMES * 2)
+        .take(RESOLUTION_CHANGE_SEGMENT_FRAMES)
+    {
+        decode_access_unit(
+            &mut decoder,
+            access_unit,
+            frame_no as i64 * FRAME_INTERVAL_US,
+            frame_no as i64,
+            frame_no,
+            start,
+        );
+    }
+
+    let third_resolution = recv_or_panic(&change_rx, "3 回目の解像度変更が通知されませんでした");
+    assert_eq!(
+        (third_resolution.width, third_resolution.height),
+        fixture.third_resolution,
+        "3 回目の解像度が想定と異なります"
+    );
+
+    // 3 つ目の解像度の出力をすべて受け取り、最後までデコードできることを確認する。
+    // idle timeout で打ち切ると負荷変動でフレーキーになるため、必要な出力数を待つ。
+    let mut third_output_count = 0;
+    while third_output_count < RESOLUTION_CHANGE_SEGMENT_FRAMES {
+        let output = recv_or_panic(&output_rx, "3 つ目の解像度の出力待ちがタイムアウトしました");
+        if (output.resolution.width, output.resolution.height) == fixture.third_resolution
+            && output.user_data >= (RESOLUTION_CHANGE_SEGMENT_FRAMES * 2) as i64
+        {
+            third_output_count += 1;
+        }
+        outputs.push(output);
+    }
+
+    assert!(
+        outputs.iter().any(|output| {
+            (output.resolution.width, output.resolution.height) == fixture.second_resolution
+                && output.user_data >= RESOLUTION_CHANGE_SEGMENT_FRAMES as i64
+                && output.user_data < (RESOLUTION_CHANGE_SEGMENT_FRAMES * 2) as i64
+        }),
+        "2 つ目の解像度のフレームが出力されていません"
+    );
+    assert!(
+        outputs.iter().any(|output| {
+            (output.resolution.width, output.resolution.height) == fixture.third_resolution
+                && output.user_data >= (RESOLUTION_CHANGE_SEGMENT_FRAMES * 2) as i64
+        }),
+        "3 つ目の解像度のフレームが出力されていません"
+    );
+}
+
+/// 解像度が縮小する方向の変更で、古い `DecodedFrame` を drop しても
+/// 新しい CAPTURE バッファが破壊されないことを確認する。
+#[test]
+fn test_decode_resolution_change_shrink_drops_old_frame() {
+    run_resolution_change_test(&SHRINK_FIXTURE);
+}
+
+/// 解像度が拡大する方向の変更で、古い `DecodedFrame` を drop しても
+/// 新しい CAPTURE バッファが破壊されないことを確認する。
+#[test]
+fn test_decode_resolution_change_grow_drops_old_frame() {
+    run_resolution_change_test(&GROW_FIXTURE);
 }

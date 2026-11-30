@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 use std::os::fd::{AsRawFd, RawFd};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use crate::buffer::{BufferSet, PlaneMapping};
 use crate::device::Device;
@@ -143,6 +143,8 @@ pub(crate) struct CaptureQueue {
     buf_type: u32,
     memory: u32,
     buffers: BufferSet,
+    // キューの有効状態。無効化後に QBUF を発行しないために使用する。
+    active: Mutex<bool>,
 }
 
 impl CaptureQueue {
@@ -153,6 +155,7 @@ impl CaptureQueue {
             buf_type,
             memory,
             buffers,
+            active: Mutex::new(true),
         }
     }
 
@@ -165,7 +168,13 @@ impl CaptureQueue {
     }
 
     /// 指定インデックスのバッファを QBUF する。
+    ///
+    /// `deactivate` 済みの場合は QBUF せずに成功を返す。
     pub fn enqueue(&self, index: u32) -> crate::error::Result<()> {
+        let active = self.active.lock().expect("capture queue lock poisoned");
+        if !*active {
+            return Ok(());
+        }
         let plane = self.buffers.plane(index, 0);
 
         let mut plane_info = sys::v4l2_plane {
@@ -188,6 +197,12 @@ impl CaptureQueue {
         };
 
         sys::ioctl_qbuf(self.device.raw_fd(), &mut buf)
+    }
+
+    /// 以降の `enqueue` を無効化する。
+    pub fn deactivate(&self) {
+        let mut active = self.active.lock().expect("capture queue lock poisoned");
+        *active = false;
     }
 
     /// バッファセットへの参照を取得する。
