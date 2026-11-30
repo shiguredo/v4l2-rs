@@ -1,7 +1,7 @@
 # RequeueToken::requeue と handle_source_change の race で stale な QBUF / REQBUFS が新規バッファ再確保を壊す問題を修正する
 
 - Created: 2026-08-21
-- Completed:
+- Completed: 2026-11-30
 - Branch: feature/fix-requeue-source-change-race
 - Polished: 2026-08-23
 
@@ -70,3 +70,16 @@ ORPHANED 非対応のドライバーでは `REQBUFS` が EBUSY になる。そ�
 - `src/queue.rs`（`CaptureQueue` の active 状態）
 - `tests/test_decoder.rs`（解像度変更中の古いフレーム保持テスト）
 - `CHANGES.md`
+
+## 解決方法
+
+- `CaptureQueue` に `active: Mutex<bool>` を追加し、`enqueue` と `deactivate` を同じロックで直列化した
+- `H264Decoder::handle_source_change` は古い CAPTURE キューを `deactivate` してから STREAMOFF し、新しいバッファを `REQBUFS` で確保するようにした
+- `BufferSet::drop` の自動 `REQBUFS(count=0)` を削除し、古いキューの drop が新しいバッファを解放しないようにした
+- `H264Decoder::drop` でも現在の CAPTURE キューを `deactivate` するようにした
+- poison 状態は `into_inner()` で回復せず、`expect("capture queue lock poisoned")` で panic するようにした
+- bcm2835-codec で ORPHANED 対応と、mmap 保持中の再 `REQBUFS` 成功を実機確認した
+- 解像度変更中に古い `DecodedFrame` を保持する縮小・拡大テストを追加した
+
+`cargo test --workspace`、`cargo clippy --workspace --all-targets -- -D warnings`、
+`cargo fmt --all -- --check` が Raspberry Pi で成功することを確認した。
