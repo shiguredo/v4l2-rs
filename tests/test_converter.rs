@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use shiguredo_v4l2::v4l2_m2m::{
     ConvertCallbackOutput, ConvertInput, ConvertedFrame, ConverterConfig, DecodeInput,
-    DecodedFrame, DecoderConfig, EncodeInput, EncodedFrame, EncoderConfig, FnDecodeHandler,
+    DecodedFrame, DecoderConfig, EncodeInput, EncodedFrame, EncoderConfig, Error, FnDecodeHandler,
     FnEncodeHandler, H264Decoder, H264Encoder, ImageConverter, Memory, PixelFormat, Resolution,
 };
 
@@ -98,6 +98,88 @@ fn test_converter_pipeline_all_mmap() {
 #[test]
 fn test_converter_pipeline_mixed_dmabuf() {
     run_pipeline_test(TestCase::mixed_dmabuf());
+}
+
+// 奇数解像度でも変換器を初期化でき、1 フレーム分の変換が完了することを確認する。
+//
+// CAPTURE バッファ長は、出力解像度の 1 フレームを格納できるサイズでなければならない。
+// I420 と NV12 はどちらも 4:2:0 で平面の合計サイズが同じため、CAPTURE バッファ長は
+// 出力解像度の yuv420_size() 以上であることを確認する。
+#[test]
+fn test_converter_odd_resolution() {
+    const ODD_WIDTH: u32 = 5;
+    const ODD_HEIGHT: u32 = 5;
+    const TIMESTAMP_US: i64 = 12_345;
+    const VALUE: i64 = 7;
+
+    let mut config = ConverterConfig::new(ODD_WIDTH, ODD_HEIGHT, ODD_WIDTH, ODD_HEIGHT);
+    config.input_pixel_format = PixelFormat::Yuv420;
+    config.output_pixel_format = PixelFormat::Nv12;
+
+    // コールバックスレッドから受け取る変換結果 (value, timestamp_us, bytesused, length)。
+    let (tx, rx) = mpsc::channel();
+    let mut converter = ImageConverter::<i64>::new(config, move |result| {
+        let event = match result {
+            Ok(ConvertCallbackOutput::Frame { frame, value }) => Ok((
+                value,
+                frame.timestamp_us(),
+                frame.bytesused(),
+                frame.length(),
+            )),
+            Err(err) => Err(format!("converter callback エラー: {err}")),
+        };
+        let _ = tx.send(event);
+    })
+    .expect("converter の初期化に失敗しました");
+
+    converter
+        .convert(
+            ConvertInput::Mmap(&mut |buf, resolution, _value| {
+                // 入力解像度は S_FMT 後の値が渡されるため、その解像度のフレーム全体を書き込む。
+                let size = resolution.yuv420_size();
+                assert!(
+                    size <= buf.len(),
+                    "入力フレームのサイズがバッファ長を超えています: size={size}, len={}",
+                    buf.len()
+                );
+                buf[..size].fill(0x80);
+                Some(size)
+            }),
+            TIMESTAMP_US,
+            VALUE,
+        )
+        .expect("convert の enqueue に失敗しました");
+
+    let event = rx
+        .recv_timeout(FLUSH_TIMEOUT)
+        .expect("変換結果の通知がタイムアウトしました");
+    let (value, timestamp_us, bytesused, length) = event.expect("変換に失敗しました");
+
+    assert_eq!(value, VALUE, "変換結果の値が入力と一致しません");
+    assert_eq!(
+        timestamp_us, TIMESTAMP_US,
+        "変換結果のタイムスタンプが入力と一致しません"
+    );
+    assert!(bytesused > 0, "変換結果の bytesused が 0 です");
+
+    let output_resolution = converter.output_resolution();
+    let frame_size = output_resolution.yuv420_size();
+    assert!(
+        length as usize >= frame_size,
+        "CAPTURE バッファ長が 1 フレーム分に足りません: length={length}, frame_size={frame_size}"
+    );
+}
+
+// u32 に収まらないフレームサイズになる解像度では、パニックせずに Error::InvalidFormat を返すことを確認する。
+#[test]
+fn test_converter_rejects_oversized_resolution() {
+    let config = ConverterConfig::new(u32::MAX, u32::MAX, MIDDLE_WIDTH, MIDDLE_HEIGHT);
+
+    match ImageConverter::<i64>::new(config, |_| {}) {
+        Err(Error::InvalidFormat { .. }) => {}
+        Err(err) => panic!("Error::InvalidFormat 以外のエラーが返されました: {err:?}"),
+        Ok(_) => panic!("解像度が過大なのに初期化に成功しました"),
+    }
 }
 
 // H264Encoder, H264Decoder, ImageConverter を使ったパイプラインを組んで、ラウンドトリップのテストを行う。

@@ -19,10 +19,18 @@
   - @melpon
 - [FIX] 解像度変更中に古い `DecodedFrame` が drop されると、古い CAPTURE バッファへの再キューが新しい CAPTURE バッファを破壊する問題を修正する
   - @melpon
+- [FIX] コーデックの Drop 後にフレームの再キューが失敗した場合に、エラーが通知されず失われる問題を修正する
+  - @melpon
+- [FIX] `ImageConverter` が奇数解像度で `sizeimage` を不足させ、大きな解像度でオーバーフローする問題を修正する
+  - @melpon
+- [FIX] Poller が ioctl の `EINTR` で永久停止し、以降のフレームを受け取れなくなる問題を修正する
+  - @melpon
 
 ### misc
 
 - [ADD] `H264Decoder` の B フレーム時の `user_data` 対応と重複した `timestamp_us` の拒否を検証する実機テストを追加する
+  - @melpon
+- [ADD] `ImageConverter` の奇数解像度での変換と過大な解像度の拒否を検証する実機テストを追加する
   - @melpon
 
 ## 2026.2.0
